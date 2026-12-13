@@ -30,6 +30,7 @@ const initialMessages: ChatMessage[] = [
 function App() {
   const [section, setSection] = useState<Section>("Overview");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [businessId, setBusinessId] = useState<string | null>(null);
   const [businessName, setBusinessName] = useState("SPAREXUS");
   const [industry, setIndustry] = useState("Electronic spare parts");
   const [market, setMarket] = useState("India");
@@ -48,8 +49,26 @@ function App() {
 
   useEffect(() => {
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setUserEmail(data.session?.user.email ?? null));
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => setUserEmail(session?.user.email ?? null));
+    const loadWorkspace = async (userId: string | undefined) => {
+      if (!userId) { setBusinessId(null); return; }
+      const { data, error } = await supabase.from("businesses").select("id,name,industry,primary_market,business_goal").eq("owner_id", userId).order("created_at", { ascending: true }).limit(1).maybeSingle();
+      if (error) { setNotice("Could not load your business profile: " + error.message); return; }
+      if (data) {
+        setBusinessId(data.id);
+        setBusinessName(data.name);
+        setIndustry(data.industry ?? "");
+        setMarket(data.primary_market ?? "");
+        setGoal(data.business_goal ?? "");
+      }
+    };
+    supabase.auth.getSession().then(({ data }) => {
+      setUserEmail(data.session?.user.email ?? null);
+      void loadWorkspace(data.session?.user.id);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserEmail(session?.user.email ?? null);
+      void loadWorkspace(session?.user.id);
+    });
     return () => listener.subscription.unsubscribe();
   }, []);
 
@@ -116,7 +135,20 @@ function App() {
     if (!error) setAuthOpen(false);
   }
 
-  const signOut = async () => { await supabase?.auth.signOut(); setUserEmail(null); };
+  const saveBusinessProfile = async () => {
+    if (!supabase) { setNotice("Connect Supabase to save this profile permanently. Preview changes are currently held in this session."); return; }
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { setAuthOpen(true); setNotice("Sign in before saving your business profile."); return; }
+    const values = { owner_id: user.id, name: businessName.trim() || "My business", industry, primary_market: market, business_goal: goal, updated_at: new Date().toISOString() };
+    const query = businessId
+      ? supabase.from("businesses").update(values).eq("id", businessId).select("id").single()
+      : supabase.from("businesses").insert(values).select("id").single();
+    const { data, error } = await query;
+    if (error) { setNotice("Could not save your profile: " + error.message); return; }
+    setBusinessId(data.id);
+    setNotice("Business profile saved securely to your workspace.");
+  };
+  const signOut = async () => { await supabase?.auth.signOut(); setUserEmail(null); setBusinessId(null); };
   const changeSection = (name: Section) => { setSection(name); setMobileOpen(false); setNotice(""); };
 
   return <div className="app-shell">
@@ -137,7 +169,7 @@ function App() {
         {section === "Overview" && <Overview businessName={businessName} onNavigate={changeSection} />}
         {section === "AI Co-Founder" && <div className="chat-page"><PageHeading eyebrow="YOUR STRATEGIC PARTNER" title="AI Co-Founder" desc="Think through decisions, turn ideas into action, and keep your business moving."/><div className="chat-layout"><div className="chat-panel"><div className="chat-panel-head"><div className="assistant-avatar"><Sparkles size={18}/></div><div><strong>Your Business Co-Founder</strong><small><i/> {isSupabaseConfigured ? "AI connection configured" : "Preview mode · Setup required"}</small></div><span className="model-pill">GEMINI</span></div><div className="messages">{messages.map((m,i)=><div className={`message ${m.role}`} key={i}>{m.role === "assistant" && <div className="message-avatar"><Sparkles size={14}/></div>}<div className="message-bubble">{m.content}</div></div>)}{sending && <div className="message assistant"><div className="message-avatar"><Sparkles size={14}/></div><div className="message-bubble typing"><i/><i/><i/></div></div>}</div><form className="chat-composer" onSubmit={sendChat}><textarea value={chatInput} onChange={e=>setChatInput(e.target.value)} placeholder="Ask about your business, strategy, or next move..." rows={2} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();void sendChat(e as unknown as FormEvent)}}}/><div className="composer-bottom"><span><Sparkles size={13}/> AI can make mistakes. Verify important decisions.</span><button className="send-btn" disabled={!chatInput.trim()||sending}><Send size={15}/></button></div></form></div><div className="chat-aside"><div className="aside-card"><div className="aside-title"><Building2 size={16}/> Business context</div><div className="context-item"><small>BUSINESS</small><strong>{businessName}</strong></div><div className="context-item"><small>INDUSTRY</small><strong>{industry}</strong></div><div className="context-item"><small>MARKET</small><strong>{market}</strong></div><div className="context-item"><small>PRIMARY GOAL</small><p>{goal}</p></div><button className="text-link" onClick={()=>changeSection("Business Profile")}>Edit business profile <ArrowRight size={14}/></button></div><div className="aside-card"><div className="aside-title"><Lightbulb size={16}/> Suggested prompts</div>{["Build my 90-day business plan","What should I research first?","Help me evaluate a new product","Identify my biggest business risks"].map(p=><button className="prompt-link" key={p} onClick={()=>{setChatInput(p)}}>{p}<ArrowUpRight size={13}/></button>)}</div><div className="approval-note"><ShieldCheck size={17}/><div><strong>You stay in control</strong><p>External actions always require your approval.</p></div></div></div></div></div>}
         {section === "Market Research" && <div><PageHeading eyebrow="INTELLIGENCE DEPARTMENT" title="Market Research" desc="Explore demand, competitors, customer needs, and emerging opportunities."/><div className="research-hero"><div className="research-orb"><Globe2 size={27}/></div><div><span className="eyebrow">MARKET INTELLIGENCE</span><h2>Find your next opportunity.</h2><p>Ask a focused question. Your research agent will organise the response into useful business insights.</p></div><form onSubmit={runResearch} className="research-form"><Search size={18}/><input value={researchQuery} onChange={e=>setResearchQuery(e.target.value)} placeholder="What market would you like to explore?"/><button disabled={researchLoading}>{researchLoading ? "Researching..." : "Research market"} <ArrowRight size={15}/></button></form></div><div className="research-grid"><div className="research-tile"><TrendingUp/><strong>Market demand</strong><p>Understand customer needs and demand signals.</p></div><div className="research-tile"><Users/><strong>Competitor landscape</strong><p>Map alternatives, positioning, and differentiation.</p></div><div className="research-tile"><Target/><strong>Opportunity areas</strong><p>Spot underserved segments and product gaps.</p></div></div>{research && <div className="research-result"><div className="result-head"><strong><Sparkles size={17}/> Research brief</strong><span>AI-generated · Verify sources</span></div><div className="result-body">{research}</div></div>}<div className="research-disclaimer"><ShieldCheck size={16}/> Research outputs are hypotheses until verified against reliable, current sources. Supplier claims and market estimates are never treated as verified facts.</div></div>}
-        {section === "Business Profile" && <div><PageHeading eyebrow="WORKSPACE SETTINGS" title="Business profile" desc="Give your AI team the context it needs to make relevant recommendations."/><div className="settings-card"><div className="settings-card-head"><div className="settings-icon"><BriefcaseBusiness/></div><div><h3>Business identity</h3><p>Core information about the business you are building.</p></div></div><label>Business name<input value={businessName} onChange={e=>setBusinessName(e.target.value)}/></label><label>Industry<input value={industry} onChange={e=>setIndustry(e.target.value)}/></label><label>Primary market<input value={market} onChange={e=>setMarket(e.target.value)}/></label><label>Business goal<textarea rows={3} value={goal} onChange={e=>setGoal(e.target.value)}/></label><div className="settings-footer"><span>Changes are kept in this preview session.</span><button className="primary-btn" onClick={()=>setNotice("Business profile updated for this preview session.")}><Check size={15}/> Save changes</button></div></div></div>}
+        {section === "Business Profile" && <div><PageHeading eyebrow="WORKSPACE SETTINGS" title="Business profile" desc="Give your AI team the context it needs to make relevant recommendations."/><div className="settings-card"><div className="settings-card-head"><div className="settings-icon"><BriefcaseBusiness/></div><div><h3>Business identity</h3><p>Core information about the business you are building.</p></div></div><label>Business name<input value={businessName} onChange={e=>setBusinessName(e.target.value)}/></label><label>Industry<input value={industry} onChange={e=>setIndustry(e.target.value)}/></label><label>Primary market<input value={market} onChange={e=>setMarket(e.target.value)}/></label><label>Business goal<textarea rows={3} value={goal} onChange={e=>setGoal(e.target.value)}/></label><div className="settings-footer"><span>Changes are kept in this preview session.</span><button className="primary-btn" onClick={()=>void saveBusinessProfile()}><Check size={15}/> Save changes</button></div></div></div>}
         {section === "Departments" && <div><PageHeading eyebrow="YOUR AI TEAM" title="Business departments" desc="A coordinated team of specialist agents. More departments will be activated in upcoming milestones."/><div className="department-grid">{departments.map(d=><div className="department-card" key={d.name}><div className={`department-icon ${d.color}`}><d.icon size={20}/></div><span className={`status-tag ${d.status==="Ready"?"ready":""}`}>{d.status==="Ready"?"● Active":"In roadmap"}</span><h3>{d.name}</h3><p>{d.desc}</p><button onClick={()=>d.name==="Market Research"?changeSection("Market Research"):setNotice(d.name+" is planned for a later milestone.")}>{d.status==="Ready"?"Open department":"View roadmap"} <ArrowRight size={14}/></button></div>)}</div></div>}
         {section === "Approvals" && <div><PageHeading eyebrow="HUMAN-IN-THE-LOOP CONTROL" title="Approval center" desc="Review consequential actions before anything is sent, purchased, published, or committed."/><div className="approval-empty"><div className="approval-big"><ShieldCheck size={29}/></div><h2>You're in control.</h2><p>There are no live actions awaiting approval. When connected agents propose an external action, it will appear here with its details and impact.</p><div className="approval-rule"><Check size={16}/> No orders or payments without your approval</div><div className="approval-rule"><Check size={16}/> No supplier commitments without your approval</div><div className="approval-rule"><Check size={16}/> No customer messages or publishing without permission</div></div></div>}
       </div>
