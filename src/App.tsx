@@ -49,9 +49,10 @@ function App() {
 
   useEffect(() => {
     if (!supabase) return;
+    const client = supabase;
     const loadWorkspace = async (userId: string | undefined) => {
       if (!userId) { setBusinessId(null); return; }
-      const { data, error } = await supabase.from("businesses").select("id,name,industry,primary_market,business_goal").eq("owner_id", userId).order("created_at", { ascending: true }).limit(1).maybeSingle();
+      const { data, error } = await client.from("businesses").select("id,name,industry,primary_market,business_goal").eq("owner_id", userId).order("created_at", { ascending: true }).limit(1).maybeSingle();
       if (error) { setNotice("Could not load your business profile: " + error.message); return; }
       if (data) {
         setBusinessId(data.id);
